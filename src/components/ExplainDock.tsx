@@ -123,15 +123,32 @@ export function ExplainDock({
                   <>
                     <div className="turn-a">{t.text}</div>
 
-                    {/* An answer that named a figure the panel does not carry is
-                        withheld rather than shown with a caveat. The whole point
-                        of the check is that such an answer never reaches the
-                        officer as a number they might repeat. */}
+                    {/* Captioned, not withheld. An officer defending a decision
+                        needs to know which figures trace to an overlay and which
+                        came from somewhere else -- suppressing the answer told
+                        them neither, and the old gate let the round numbers
+                        through anyway. See the header of lib/explain.ts. */}
                     {t.state === 'ungrounded' ? (
-                      <div className="turn-flag">
-                        Withheld — the reply referenced{' '}
-                        <span className="mono">{t.offending?.join(', ')}</span>, which this
-                        panel does not display. Read the tables directly.
+                      <div className={`turn-flag ${t.external ? 'caveat' : 'elsewhere'}`}>
+                        {t.fromConsole?.length ? (
+                          <>
+                            Not on this panel, but held by this console:{' '}
+                            <span className="mono">{t.fromConsole.join(' · ')}</span>.
+                            Navigate there to read the same figures.{' '}
+                          </>
+                        ) : null}
+                        {t.external
+                          ? 'Outside this console — the model’s own knowledge, which nothing here can check, and which predates several of the events covered. '
+                          : ''}
+                        {t.offending?.length ? (
+                          <>
+                            Figures held nowhere in this console:{' '}
+                            <span className="mono">{t.offending.join(', ')}</span>.{' '}
+                          </>
+                        ) : null}
+                        {t.external || t.offending?.length
+                          ? 'Verify before entering it in a decision record.'
+                          : ''}
                       </div>
                     ) : null}
 

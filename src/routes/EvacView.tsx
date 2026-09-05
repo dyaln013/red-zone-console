@@ -82,6 +82,115 @@ const TRANSPARENT_PX =
 
 const EMPTY_FC: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
 
+/* Esri's imagery mosaic. Sub-metre over populated ground, which is the only
+ * free source at which an individual house is visible at all -- Sentinel-2 at
+ * 10 m puts a rural house UNDER ONE PIXEL. The trade is vintage: this is a
+ * mosaic of many acquisitions and Esri does not publish a date per tile, so it
+ * is "recent" in general and unknown in particular. Said plainly in the panel,
+ * because on a coast losing land yearly that is a real limitation. */
+const IMAGERY_TILES =
+  'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+
+type Rgba = [number, number, number, number];
+
+/* How each analysis grid is drawn when the officer asks to SEE it rather than
+ * only have it filter the shortlist. These are the same arrays `analyse` reads,
+ * so what is on screen is exactly what excluded the ground -- not a separate
+ * rendering that could drift from it.
+ *
+ * Colours are deliberately unnatural. Over satellite imagery an earthy palette
+ * reads as ground rather than as an overlay, and the one thing an officer must
+ * never do is mistake a drawn layer for something they can see. */
+const GRID_PAINT: Record<
+  string,
+  { label: string; note: string; rgba: (v: number) => Rgba }
+> = {
+  buildings: {
+    label: 'Structures',
+    note: 'Share of each cell under roof, Google Open Buildings 2023. Magenta is built.',
+    rgba: (v) => {
+      const f = v / 255;
+      /* Below ~0.4% is a single outbuilding in a 2.25 ha cell and mostly
+       * noise; drawing it would speckle the whole delta. */
+      if (f < 0.004) return [0, 0, 0, 0];
+      /* Square root, because the interesting range is 2-15% -- a linear ramp
+       * against a 0.69 maximum leaves every village looking empty. */
+      const t = Math.min(1, Math.sqrt(f / 0.4));
+      return [236, 72 + 60 * (1 - t), 153, 60 + 175 * t];
+    },
+  },
+  floodrp: {
+    label: 'Flood return period',
+    note: 'Smallest return period that inundates. Darkest floods 1-in-10 or more often.',
+    rgba: (v) => {
+      const c = Math.round(v / 80);
+      if (c >= 3) return [26, 63, 102, 210];
+      if (c === 2) return [47, 112, 153, 180];
+      if (c === 1) return [109, 176, 208, 130];
+      return [0, 0, 0, 0];
+    },
+  },
+  landuse: {
+    label: 'Land use (OSM)',
+    note: 'Surveyed where mapped, and mostly unmapped on these coasts — see the structure layer.',
+    rgba: (v) => {
+      const c = Math.round(v / 40);
+      if (c === 6) return [226, 108, 92, 190];
+      if (c === 5) return [150, 110, 190, 170];
+      if (c === 4) return [63, 122, 52, 170];
+      if (c === 3) return [176, 144, 42, 150];
+      if (c === 2) return [43, 163, 160, 160];
+      return [0, 0, 0, 0];
+    },
+  },
+  slope: {
+    label: 'Ground gradient',
+    note: 'Degrees. Amber crosses the 5° camp limit, red the 15° township limit.',
+    rgba: (v) => {
+      if (v < 2) return [0, 0, 0, 0];
+      const t = Math.min(1, (v - 2) / 18);
+      return [200 + 55 * t, 170 - 130 * t, 60 - 40 * t, 70 + 150 * t];
+    },
+  },
+  landslide: {
+    label: 'Landslide zonation',
+    note: "Publisher's own three-class scheme, not this application's bands.",
+    rgba: (v) => {
+      const c = Math.round(v / 80);
+      if (c === 3) return [224, 129, 39, 200];
+      if (c === 2) return [176, 144, 42, 170];
+      if (c === 1) return [63, 122, 52, 140];
+      return [0, 0, 0, 0];
+    },
+  },
+  hand: {
+    label: 'Height above drainage',
+    note: 'Grey is unresolved flow routing — absence of data, not of risk.',
+    rgba: (v) => {
+      const c = Math.round(v / 80);
+      if (c === 3) return [26, 63, 102, 200];
+      if (c === 2) return [47, 112, 153, 170];
+      if (c === 1) return [120, 120, 128, 150];
+      return [0, 0, 0, 0];
+    },
+  },
+  protected: {
+    label: 'Protected areas',
+    note: 'Sanctuaries and eco-sensitive zones. Excluded outright on the permanent tier.',
+    rgba: (v) => (v > 127 ? [46, 160, 110, 150] : [0, 0, 0, 0]),
+  },
+  land: {
+    label: 'Land mask',
+    note: 'Blue is sea or outside Indian territory — never sitable, whatever else scores well.',
+    rgba: (v) => (v < 128 ? [20, 60, 120, 170] : [0, 0, 0, 0]),
+  },
+};
+
+/** Draw order in the picker; only keys the loaded stack actually carries show. */
+const GRID_ORDER = [
+  'buildings', 'floodrp', 'landuse', 'slope', 'hand', 'landslide', 'protected', 'land',
+];
+
 export function EvacView({ habitationId }: { habitationId: string }) {
   const h = HABITATION_BY_ID.get(habitationId) ?? null;
 
@@ -285,6 +394,11 @@ export function EvacView({ habitationId }: { habitationId: string }) {
     };
     requestAnimationFrame(tick);
   };
+
+  /* Imagery, and which analysis grid is drawn over it. Both off by default:
+   * the map opens as the analysis, not as a picture. */
+  const [imagery, setImagery] = useState(false);
+  const [gridKey, setGridKey] = useState<string | null>(null);
 
   const [view3d, setView3d] = useState(false);
   const [exaggeration, setExaggeration] = useState(2);
@@ -645,6 +759,13 @@ export function EvacView({ habitationId }: { habitationId: string }) {
       style: {
         version: 8,
         sources: {
+          imagery: {
+            type: 'raster',
+            tiles: [IMAGERY_TILES],
+            tileSize: 256,
+            maxzoom: 19,
+            attribution: 'Imagery: Esri, Maxar, Earthstar Geographics',
+          },
           hillshade: {
             type: 'raster',
             tiles: [
@@ -700,6 +821,14 @@ export function EvacView({ habitationId }: { habitationId: string }) {
         },
         layers: [
           { id: 'ground', type: 'background', paint: { 'background-color': '#05070a' } },
+          /* Under the hillshade, so switching imagery on is a matter of raising
+           * one opacity and dropping the other rather than reordering layers. */
+          {
+            id: 'imagery',
+            type: 'raster',
+            source: 'imagery',
+            paint: { 'raster-opacity': 0 },
+          },
           {
             id: 'hillshade',
             type: 'raster',
@@ -939,6 +1068,25 @@ export function EvacView({ habitationId }: { habitationId: string }) {
 
       /* Route rendering. Segment colour IS the risk class, so an officer sees
        * why a corridor was avoided without reading the panel. */
+      /* Any one analysis grid, painted on demand. Above the eligible surface so
+       * structures stay visible through it, below the routes and candidates so
+       * the decision itself is never obscured by its own inputs. */
+      map.addSource('grid-overlay', {
+        type: 'image',
+        url: TRANSPARENT_PX,
+        coordinates: [[0, 1], [1, 1], [1, 0], [0, 0]],
+      });
+      map.addLayer({
+        id: 'grid-overlay-layer',
+        type: 'raster',
+        source: 'grid-overlay',
+        paint: {
+          'raster-opacity': 0,
+          'raster-resampling': 'nearest',
+          'raster-fade-duration': 0,
+        },
+      });
+
       map.addSource('routes', { type: 'geojson', data: EMPTY_FC });
       /* Three layers. The wide glow carries RISK (colour = class), the dark
        * casing separates it from the basemap, and the bright core says "this
@@ -1388,6 +1536,89 @@ export function EvacView({ habitationId }: { habitationId: string }) {
     map.setPaintProperty('rain-b-layer', 'raster-opacity', o * rainBlend.f);
   }, [showRain, rainBlend, rainSeq, mapReady]);
 
+  /* Imagery under everything. The Esri hillshade is PRE-SHADED grey relief;
+   * left on over imagery it just greys the picture out, so it is faded rather
+   * than composited. Opacity, not visibility -- the relief toggle below owns
+   * visibility and the two must not fight over the same property. */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !map.getLayer('imagery')) return;
+    map.setPaintProperty('imagery', 'raster-opacity', imagery ? 1 : 0);
+    map.setPaintProperty('hillshade', 'raster-opacity', imagery ? 0 : 0.4);
+  }, [imagery, mapReady]);
+
+  /* Whichever analysis grid the officer has asked to see, painted from the
+   * SAME array `analyse` reads. Not a re-derivation: if the drawn layer and
+   * the exclusion could disagree, the picture would be worse than no picture. */
+  /* Which grids actually carry data. A stack can hold a layer that is present
+   * but empty -- the delta cases ship a zero-filled landslide.png so the
+   * loader reports "skipped" rather than "failed" -- and offering it would put
+   * a button on the panel that draws nothing and reads as a broken layer.
+   * Scanned once per stack; a few million bytes, single digit milliseconds. */
+  const populatedGrids = useMemo(() => {
+    if (!stack) return new Set<string>();
+    const out = new Set<string>();
+    for (const k of GRID_ORDER) {
+      const g = stack.grids[k];
+      if (!g) continue;
+      /* `land` is a mask where ZERO is the finding -- sea. Every other layer
+       * is the other way round. */
+      if (k === 'land') {
+        for (let i = 0; i < g.length; i++) if (g[i] < 128) { out.add(k); break; }
+      } else {
+        for (let i = 0; i < g.length; i++) if (g[i] !== 0) { out.add(k); break; }
+      }
+    }
+    return out;
+  }, [stack]);
+
+  const gridUrl = useRef<string | null>(null);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !map.getLayer('grid-overlay-layer')) return;
+
+    const spec = gridKey ? GRID_PAINT[gridKey] : null;
+    const grid = gridKey && stack ? stack.grids[gridKey] : undefined;
+    if (!spec || !grid || !result || !stack) {
+      map.setPaintProperty('grid-overlay-layer', 'raster-opacity', 0);
+      gridUrl.current = null;
+      return;
+    }
+
+    const { crop } = result;
+    const { width } = stack.manifest;
+    const cv = document.createElement('canvas');
+    cv.width = crop.w;
+    cv.height = crop.h;
+    const ctx = cv.getContext('2d')!;
+    const img = ctx.createImageData(crop.w, crop.h);
+    for (let y = 0; y < crop.h; y++) {
+      for (let x = 0; x < crop.w; x++) {
+        const v = grid[(y + crop.y0) * width + (x + crop.x0)];
+        const [r, g, b, a] = spec.rgba(v);
+        const p = (y * crop.w + x) * 4;
+        img.data[p] = r;
+        img.data[p + 1] = g;
+        img.data[p + 2] = b;
+        img.data[p + 3] = a;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    const [w0, s0, e0, n0] = crop.bounds;
+    const url = cv.toDataURL();
+    if (url !== gridUrl.current) {
+      (map.getSource('grid-overlay') as maplibregl.ImageSource).updateImage({
+        url,
+        coordinates: [[w0, n0], [e0, n0], [e0, s0], [w0, s0]],
+      });
+      gridUrl.current = url;
+    }
+    /* Hidden under terrain, for the reason documented on the eligible surface:
+     * MapLibre's render-to-texture pass reaches only some terrain tiles, and a
+     * half-drawn hazard layer reads as absence of hazard. */
+    map.setPaintProperty('grid-overlay-layer', 'raster-opacity', view3d ? 0 : 1);
+  }, [gridKey, stack, result, mapReady, view3d]);
+
   /* ------------------------------------------------------ terrain on/off --- */
   useEffect(() => {
     const map = mapRef.current;
@@ -1630,6 +1861,62 @@ export function EvacView({ habitationId }: { habitationId: string }) {
                     <span className="mono">plan only — no elevation model</span>
                   </div>
                 )}
+                <div className="zoomctx-row">
+                  <span>Imagery</span>
+                  <span className="seg seg-xs">
+                    <button className={imagery ? '' : 'on'} onClick={() => setImagery(false)}>
+                      Off
+                    </button>
+                    <button className={imagery ? 'on' : ''} onClick={() => setImagery(true)}>
+                      Satellite
+                    </button>
+                  </span>
+                </div>
+                {imagery ? (
+                  <div className="exagnote">
+                    Esri mosaic — sub-metre where it matters, so individual
+                    buildings are visible. VINTAGE IS MIXED AND NOT PUBLISHED
+                    PER TILE: recent in general, unknown in particular. On a
+                    coast losing land yearly, do not read the shoreline here as
+                    today&rsquo;s. Needs a network; every other layer is a
+                    static file and works offline.
+                  </div>
+                ) : null}
+
+                {/* The analysis grids, drawable. These are the arrays the
+                    exclusion chain actually reads, so what is drawn is what
+                    filtered the ground. */}
+                {stack ? (
+                  <>
+                    <div className="zoomctx-row">
+                      <span>Raster layer</span>
+                      <span className="mono">
+                        {gridKey ? GRID_PAINT[gridKey]?.label : 'none'}
+                      </span>
+                    </div>
+                    <div className="gridpick">
+                      <button
+                        className={gridKey === null ? 'on' : ''}
+                        onClick={() => setGridKey(null)}
+                      >
+                        None
+                      </button>
+                      {GRID_ORDER.filter((k) => populatedGrids.has(k)).map((k) => (
+                        <button
+                          key={k}
+                          className={gridKey === k ? 'on' : ''}
+                          onClick={() => setGridKey(k)}
+                        >
+                          {GRID_PAINT[k].label}
+                        </button>
+                      ))}
+                    </div>
+                    {gridKey ? (
+                      <div className="exagnote">{GRID_PAINT[gridKey].note}</div>
+                    ) : null}
+                  </>
+                ) : null}
+
                 {/* Stepping this re-derives the zones: the cone is an
                     exclusion, not a drawing, so a candidate that is eligible at
                     one hour can be inside the cone at the next. That movement

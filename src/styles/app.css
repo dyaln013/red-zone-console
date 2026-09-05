@@ -1381,10 +1381,9 @@ a.inline:hover { text-decoration: underline; }
   to   { background-position: -120% 0; }
 }
 
-/* Numeric grounding failure. The answer is withheld, not annotated: the point
-   of the check is that an invented figure never reaches the officer as a
-   number they might repeat downstream. */
-.turn.ungrounded .turn-a,
+/* An ungrounded answer is annotated, not withheld, so it reads normally --
+   greying it implied the console had rejected it, which is no longer what
+   happened. Only a genuine failure stays muted. */
 .turn.failed .turn-a { color: var(--fg-3); font-style: italic; }
 
 .turn-flag {
@@ -1397,6 +1396,48 @@ a.inline:hover { text-decoration: underline; }
   line-height: 1.45;
 }
 .turn-flag .mono { color: var(--fg-0); }
+
+/* Provenance caveat, not an error: amber rather than red, because the answer
+   is usable and the officer is being told where to check it. */
+/* Tier two: the figure IS in the system, just on another screen. Informational
+   blue, not amber -- it is a pointer to where the officer can verify it, and
+   colouring it like a warning would teach them to distrust their own data. */
+/* Raster-layer picker in the evacuation map overlay. Wraps rather than
+   scrolls: an officer should see every layer the stack carries at once, and a
+   hidden option is an option nobody uses. */
+.gridpick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin: var(--s-2) 0 var(--s-3);
+}
+.gridpick button {
+  font: inherit;
+  font-size: var(--fs-xs);
+  padding: 2px 6px;
+  color: var(--fg-2);
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.gridpick button:hover { color: var(--fg-0); border-color: var(--line-2); }
+.gridpick button.on {
+  color: var(--fg-0);
+  background: var(--bg-3);
+  border-color: var(--accent, #4a9eca);
+}
+
+.turn-flag.elsewhere {
+  background: #0e1c24;
+  border-left-color: #3b7ea1;
+  color: #9dc4d8;
+}
+
+.turn-flag.caveat {
+  background: #241c0e;
+  border-left-color: var(--warn, #d9a13a);
+  color: #e0bd7a;
+}
 
 .turn-src {
   margin-top: var(--s-3);
