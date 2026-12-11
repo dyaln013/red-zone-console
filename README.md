@@ -28,6 +28,8 @@ Four cases can be selected. The console was first built around Wayanad, and the 
 | Assam | Brahmaputra valley, Assam | Flood | Live, no fixed event |
 | Sundarbans | South 24 Parganas, West Bengal | Coastal erosion | Live, no fixed event |
 
+For the Wayanad case, the console suggested Elstone tea estate near Kalpetta as a top candidate for relocation. This matches what happened after the 2024 landslides, where the Kerala government chose Elstone Estate for its rehabilitation township.
+
 In the evacuation workspace you can:
 
 - compare short-term camp sites with permanent resettlement sites
@@ -54,8 +56,6 @@ The dev server runs at http://localhost:5180. To build it:
 npm run build
 npm run preview
 ```
-
-There is no backend. The build is a set of static files, and the map data is already in `public/`.
 
 The chatbot works offline from prepared answers. To connect it to an OpenAI model, copy `.env.example` to `.env.local` and set `VITE_OPENAI_API_KEY`. That key ends up in the browser bundle, so use it for local runs only. For a public deployment, set `VITE_EXPLAIN_PROXY` to your own endpoint.
 
